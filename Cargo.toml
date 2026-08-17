@@ -1,0 +1,33 @@
+[package]
+name = "blobserve"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight out-of-band binary artifact storage server for AI agent tools"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+sha2 = "0.10"
+hex = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tower-http = { version = "0.5", features = ["trace"] }
+tempfile = "3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+subtle = "2.5"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+getrandom = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.19"
+muda = "0.15"
+arboard = "3"
+open = "5"
+rfd = "0.15"
+winit = "0.30"
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["json"] }
