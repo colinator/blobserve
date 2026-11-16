@@ -13,6 +13,13 @@ import os
 import sys
 import urllib.request
 import urllib.error
+from urllib.parse import urlsplit
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 
 
 def upload_file(
@@ -30,6 +37,9 @@ def upload_file(
         mime_type = "application/octet-stream"
 
     file_size = os.path.getsize(filepath)
+    parsed = urlsplit(server_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("Invalid Blobserve endpoint")
     upload_url = f"{server_url.rstrip('/')}/v1/artifacts"
 
     headers = {
@@ -51,11 +61,11 @@ def upload_file(
         )
 
         try:
-            with urllib.request.urlopen(req) as resp:
+            with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as resp:
                 response_bytes = resp.read()
                 return json.loads(response_bytes.decode("utf-8"))
         except urllib.error.HTTPError as e:
-            err_msg = e.read().decode("utf-8", errors="replace")
+            err_msg = "Check endpoint and credentials"
             sys.stderr.write(f"Upload failed (HTTP {e.code}): {err_msg}\n")
             sys.exit(1)
         except urllib.error.URLError as e:

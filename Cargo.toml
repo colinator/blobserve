@@ -3,6 +3,9 @@ name = "blobserve"
 version = "0.1.0"
 edition = "2021"
 description = "Lightweight out-of-band binary artifact storage server for AI agent tools"
+license = "MIT"
+readme = "README.md"
+exclude = ["walkthrough.md", "implementation_plan.md", "target/", "tmp/", "baseline.json"]
 
 [dependencies]
 axum = "0.7"

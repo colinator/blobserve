@@ -38,6 +38,7 @@ pub mod macos_tray {
     }
 
     impl TrayApp {
+        #[allow(clippy::too_many_arguments)] // Native menu IDs are supplied by the tray builder.
         pub fn new(
             config: Arc<Config>,
             shutdown_tx: tokio::sync::oneshot::Sender<()>,
@@ -81,25 +82,49 @@ pub mod macos_tray {
                     None,
                 );
 
-                let file_label = if self.last_count == 1 { "file" } else { "files" };
+                let file_label = if self.last_count == 1 {
+                    "file"
+                } else {
+                    "files"
+                };
                 let count_item = MenuItem::new(
                     format!("📦 {} {} stored", self.last_count, file_label),
                     false,
                     None,
                 );
 
-                let guide_item =
-                    MenuItem::with_id(self.guide_id.clone(), "💡 How Blobserve Works (Guide)...", true, None);
-                let settings_item =
-                    MenuItem::with_id(self.settings_id.clone(), "⚙️ Server & Network Settings...", true, None);
-                let copy_prompt_item =
-                    MenuItem::with_id(self.copy_prompt_id.clone(), "📝 Copy Agent System Instructions", true, None);
+                let guide_item = MenuItem::with_id(
+                    self.guide_id.clone(),
+                    "💡 How Blobserve Works (Guide)...",
+                    true,
+                    None,
+                );
+                let settings_item = MenuItem::with_id(
+                    self.settings_id.clone(),
+                    "⚙️ Server & Network Settings...",
+                    true,
+                    None,
+                );
+                let copy_prompt_item = MenuItem::with_id(
+                    self.copy_prompt_id.clone(),
+                    "📝 Copy Agent System Instructions",
+                    true,
+                    None,
+                );
                 let copy_url_item =
                     MenuItem::with_id(self.copy_url_id.clone(), "📋 Copy Server URL", true, None);
-                let show_folder_item =
-                    MenuItem::with_id(self.show_folder_id.clone(), "📁 Show Save Folder", true, None);
-                let change_folder_item =
-                    MenuItem::with_id(self.change_folder_id.clone(), "📂 Change Save Folder...", true, None);
+                let show_folder_item = MenuItem::with_id(
+                    self.show_folder_id.clone(),
+                    "📁 Show Save Folder",
+                    true,
+                    None,
+                );
+                let change_folder_item = MenuItem::with_id(
+                    self.change_folder_id.clone(),
+                    "📂 Change Save Folder...",
+                    true,
+                    None,
+                );
                 let quit_item =
                     MenuItem::with_id(self.quit_id.clone(), "🚪 Quit Blobserve", true, None);
 
@@ -127,16 +152,17 @@ pub mod macos_tray {
                 self.status_item = Some(status_item);
                 self.count_item = Some(count_item);
 
-                tracing::info!("macOS Menu Bar active. '📦 Blobserve' is now visible in your top menu bar.");
+                tracing::info!(
+                    "macOS Menu Bar active. '📦 Blobserve' is now visible in your top menu bar."
+                );
             }
         }
 
         fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-            match event {
-                UserEvent::Menu(menu_event) => {
-                    let local_url = self.config.public_base_url();
-                    let lan_url = self.config.lan_base_url();
-                    let agent_prompt_template = format!(
+            if let UserEvent::Menu(menu_event) = event {
+                let local_url = self.config.public_base_url();
+                let lan_url = self.config.lan_base_url();
+                let agent_prompt_template = format!(
                         "Blobserve Out-of-Band Binary Artifact Protocol:\n\
                         Server URL: {} (or {})\n\n\
                         1. Producer tools: Stream raw binary bytes via POST {}/v1/artifacts.\n\
@@ -147,57 +173,55 @@ pub mod macos_tray {
                         lan_url, local_url, lan_url, lan_url, lan_url
                     );
 
-                    if menu_event.id == self.guide_id {
-                        let _ = open::that(&local_url);
-                    } else if menu_event.id == self.settings_id {
-                        let settings_url = format!("{}/#settings", local_url);
-                        let _ = open::that(&settings_url);
-                    } else if menu_event.id == self.copy_prompt_id {
-                        if let Ok(mut clipboard) = Clipboard::new() {
-                            let _ = clipboard.set_text(agent_prompt_template);
-                            tracing::info!("Copied Agent System Instructions to clipboard");
-                        }
-                    } else if menu_event.id == self.copy_url_id {
-                        if let Ok(mut clipboard) = Clipboard::new() {
-                            let _ = clipboard.set_text(lan_url.clone());
-                            tracing::info!("Copied server URL ({}) to clipboard", lan_url);
-                        }
-                    } else if menu_event.id == self.show_folder_id {
-                        let current_dir = self.config.named_dir();
-                        let abs_dir = current_dir.canonicalize().unwrap_or(current_dir);
-                        if let Err(e) = open::that(&abs_dir) {
-                            tracing::error!("Failed to open storage folder: {}", e);
-                        } else {
-                            tracing::info!("Opened save folder {:?}", abs_dir);
-                        }
-                    } else if menu_event.id == self.change_folder_id {
-                        let current_dir = self.config.data_dir();
-                        if let Some(new_path) = rfd::FileDialog::new()
-                            .set_title("Select New Blobserve Storage Folder")
-                            .set_directory(&current_dir)
-                            .pick_folder()
-                        {
-                            if let Err(e) = self.config.set_data_dir(new_path.clone()) {
-                                tracing::error!("Failed to set new storage folder: {}", e);
-                            } else {
-                                tracing::info!("Changed Blobserve storage folder to {:?}", new_path);
-                                let new_count = self.config.count_artifacts();
-                                let label = if new_count == 1 { "file" } else { "files" };
-                                if let Some(ref item) = self.count_item {
-                                    item.set_text(format!("📦 {} {} stored", new_count, label));
-                                }
-                                self.last_count = new_count;
-                            }
-                        }
-                    } else if menu_event.id == self.quit_id {
-                        tracing::info!("Quit requested via menu bar icon.");
-                        if let Some(tx) = self.shutdown_tx.take() {
-                            let _ = tx.send(());
-                        }
-                        event_loop.exit();
+                if menu_event.id == self.guide_id {
+                    let _ = open::that(&local_url);
+                } else if menu_event.id == self.settings_id {
+                    let settings_url = format!("{}/#settings", local_url);
+                    let _ = open::that(&settings_url);
+                } else if menu_event.id == self.copy_prompt_id {
+                    if let Ok(mut clipboard) = Clipboard::new() {
+                        let _ = clipboard.set_text(agent_prompt_template);
+                        tracing::info!("Copied Agent System Instructions to clipboard");
                     }
+                } else if menu_event.id == self.copy_url_id {
+                    if let Ok(mut clipboard) = Clipboard::new() {
+                        let _ = clipboard.set_text(lan_url.clone());
+                        tracing::info!("Copied server URL ({}) to clipboard", lan_url);
+                    }
+                } else if menu_event.id == self.show_folder_id {
+                    let current_dir = self.config.named_dir();
+                    let abs_dir = current_dir.canonicalize().unwrap_or(current_dir);
+                    if let Err(e) = open::that(&abs_dir) {
+                        tracing::error!("Failed to open storage folder: {}", e);
+                    } else {
+                        tracing::info!("Opened save folder {:?}", abs_dir);
+                    }
+                } else if menu_event.id == self.change_folder_id {
+                    let current_dir = self.config.data_dir();
+                    if let Some(new_path) = rfd::FileDialog::new()
+                        .set_title("Select New Blobserve Storage Folder")
+                        .set_directory(&current_dir)
+                        .pick_folder()
+                    {
+                        if let Err(e) = self.config.set_data_dir(new_path.clone()) {
+                            tracing::error!("Failed to set new storage folder: {}", e);
+                        } else {
+                            tracing::info!("Changed Blobserve storage folder to {:?}", new_path);
+                            let new_count = self.config.count_artifacts();
+                            let label = if new_count == 1 { "file" } else { "files" };
+                            if let Some(ref item) = self.count_item {
+                                item.set_text(format!("📦 {} {} stored", new_count, label));
+                            }
+                            self.last_count = new_count;
+                        }
+                    }
+                } else if menu_event.id == self.quit_id {
+                    tracing::info!("Quit requested via menu bar icon.");
+                    if let Some(tx) = self.shutdown_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    event_loop.exit();
                 }
-                _ => {}
             }
         }
 

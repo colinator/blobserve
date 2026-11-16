@@ -178,7 +178,10 @@ async fn test_host_header_poisoning_prevented() {
 
     // Verify URL does NOT contain the untrusted attacker domain
     assert!(!artifact_ref.url.contains("evil.attacker.com"));
-    assert!(artifact_ref.url.starts_with("http://127.0.0.1:") || artifact_ref.url.starts_with("http://localhost:"));
+    assert!(
+        artifact_ref.url.starts_with("http://127.0.0.1:")
+            || artifact_ref.url.starts_with("http://localhost:")
+    );
     assert!(artifact_ref.url.contains(&digest));
 }
 
@@ -208,7 +211,10 @@ async fn test_authorized_upload_and_download_roundtrip() {
     let artifact_ref: ArtifactReference = upload_res.json().await.unwrap();
 
     assert_eq!(artifact_ref.store, "local-blobserve");
-    assert_eq!(artifact_ref.artifact_id, format!("sha256:{}", expected_digest));
+    assert_eq!(
+        artifact_ref.artifact_id,
+        format!("sha256:{}", expected_digest)
+    );
     assert_eq!(artifact_ref.sha256, Some(expected_digest.clone()));
     assert_eq!(artifact_ref.size, payload.len() as u64);
     assert_eq!(artifact_ref.filename, Some("hello.txt".to_string()));
@@ -216,7 +222,10 @@ async fn test_authorized_upload_and_download_roundtrip() {
 
     // 2. Download GET with Bearer token
     let download_res = client
-        .get(format!("{}/v1/artifacts/sha256/{}", base_url, expected_digest))
+        .get(format!(
+            "{}/v1/artifacts/sha256/{}",
+            base_url, expected_digest
+        ))
         .header("Authorization", format!("Bearer {}", token))
         .send()
         .await
@@ -240,7 +249,10 @@ async fn test_authorized_upload_and_download_roundtrip() {
 
     // 3. Conditional GET (If-None-Match)
     let cond_res = client
-        .get(format!("{}/v1/artifacts/sha256/{}", base_url, expected_digest))
+        .get(format!(
+            "{}/v1/artifacts/sha256/{}",
+            base_url, expected_digest
+        ))
         .header("Authorization", format!("Bearer {}", token))
         .header("If-None-Match", format!("\"sha256:{}\"", expected_digest))
         .send()
@@ -420,4 +432,125 @@ async fn test_oversized_upload_rejected() {
     // Verify temporary files directory is clean
     let tmp_entries = std::fs::read_dir(dir.path().join("storage").join("tmp")).unwrap();
     assert_eq!(tmp_entries.count(), 0);
+}
+
+#[tokio::test]
+async fn test_missing_server_token_fails_closed() {
+    let (base, _dir, _rx) = spawn_test_server(None, 1024).await;
+    assert_eq!(
+        Client::new()
+            .post(format!("{}/v1/artifacts", base))
+            .body("x")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn test_invalid_config_request_preserves_authentication() {
+    let (base, _dir, _rx) = spawn_test_server(Some("secret".into()), 1024).await;
+    let client = Client::new();
+    for change in [
+        serde_json::json!({"token": ""}),
+        serde_json::json!({"port": 0, "token": "other"}),
+        serde_json::json!({"data_dir": "/tmp/different-storage"}),
+    ] {
+        let result = client
+            .post(format!("{}/v1/config", base))
+            .bearer_auth("secret")
+            .json(&change)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            client
+                .get(format!("{}/v1/config", base))
+                .bearer_auth("secret")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_empty_artifact_ranges_and_untrusted_content_headers() {
+    let (base, _dir, _rx) = spawn_test_server(Some("secret".into()), 1024).await;
+    let client = Client::new();
+    let reference: ArtifactReference = client
+        .post(format!("{}/v1/artifacts", base))
+        .bearer_auth("secret")
+        .header("Content-Type", "text/html")
+        .body("")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let response = client
+        .get(&reference.url)
+        .bearer_auth("secret")
+        .header("Range", "bytes=-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    let response = client
+        .get(&reference.url)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert!(response.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("sandbox"));
+}
+
+#[tokio::test]
+async fn test_duplicate_upload_repairs_missing_metadata() {
+    let (base, dir, _rx) = spawn_test_server(Some("secret".into()), 1024).await;
+    let client = Client::new();
+    let reference: ArtifactReference = client
+        .post(format!("{}/v1/artifacts", base))
+        .bearer_auth("secret")
+        .body("repair me")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let digest = reference.sha256.unwrap();
+    std::fs::remove_file(
+        dir.path()
+            .join("storage/metadata")
+            .join(&digest[..2])
+            .join(format!("{}.json", digest)),
+    )
+    .unwrap();
+    let response = client
+        .post(format!("{}/v1/artifacts", base))
+        .bearer_auth("secret")
+        .body("repair me")
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    assert!(client
+        .get(reference.url)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
 }

@@ -49,7 +49,8 @@ fn resolve_base_url(headers: &HeaderMap, state: &AppState) -> String {
 }
 
 pub async fn root_guide_handler() -> Html<&'static str> {
-    Html(r#"<!DOCTYPE html>
+    Html(
+        r#"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -351,7 +352,8 @@ python3 skills/blobserve/scripts/download.py sha256:... output.png --token &lt;t
     }
   </script>
 </body>
-</html>"#)
+</html>"#,
+    )
 }
 
 pub async fn get_config_handler(
@@ -383,6 +385,23 @@ pub async fn update_config_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateConfigRequest>,
 ) -> Result<Json<UpdateConfigResponse>, AppError> {
+    // Validate the whole request before changing any live configuration.
+    if payload
+        .token
+        .as_ref()
+        .is_some_and(|token| token.trim().is_empty())
+        || payload.port == Some(0)
+        || payload
+            .host
+            .as_ref()
+            .is_some_and(|host| host.parse::<std::net::IpAddr>().is_err())
+        || payload
+            .data_dir
+            .as_ref()
+            .is_some_and(|dir| std::path::Path::new(dir) != state.config.data_dir())
+    {
+        return Err(StorageError::InvalidConfig("Token cannot be blank; host must be an IP; port must be nonzero; change storage directory only at restart").into());
+    }
     if let Some(ref new_dir_str) = payload.data_dir {
         let new_dir = PathBuf::from(new_dir_str);
         state
@@ -497,7 +516,10 @@ pub async fn download_handler(
     let meta = state.storage.get_metadata(&digest).await?;
 
     let etag_value = format!("\"sha256:{}\"", digest);
-    if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH).and_then(|h| h.to_str().ok()) {
+    if let Some(if_none_match) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|h| h.to_str().ok())
+    {
         if if_none_match == etag_value || if_none_match == "*" {
             return Ok((StatusCode::NOT_MODIFIED,).into_response());
         }
@@ -512,20 +534,31 @@ pub async fn download_handler(
         if let Some((start, end)) = parse_range_header(range_str, file_size) {
             if start <= end && end < file_size {
                 let length = end - start + 1;
-                file.seek(SeekFrom::Start(start)).await.map_err(StorageError::IoError)?;
+                file.seek(SeekFrom::Start(start))
+                    .await
+                    .map_err(StorageError::IoError)?;
                 let limited_reader = file.take(length);
                 let stream = ReaderStream::new(limited_reader);
                 let body = Body::from_stream(stream);
 
                 let mut response_headers = HeaderMap::new();
+                response_headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+                response_headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox; default-src 'none'".parse().unwrap(),
+                );
                 response_headers.insert(
                     header::CONTENT_TYPE,
-                    meta.mime_type.parse().unwrap_or("application/octet-stream".parse().unwrap()),
+                    meta.mime_type
+                        .parse()
+                        .unwrap_or("application/octet-stream".parse().unwrap()),
                 );
                 response_headers.insert(header::CONTENT_LENGTH, length.into());
                 response_headers.insert(
                     header::CONTENT_RANGE,
-                    format!("bytes {}-{}/{}", start, end, file_size).parse().unwrap(),
+                    format!("bytes {}-{}/{}", start, end, file_size)
+                        .parse()
+                        .unwrap(),
                 );
                 response_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
                 response_headers.insert(header::ETAG, etag_value.parse().unwrap());
@@ -555,9 +588,16 @@ pub async fn download_handler(
     let body = Body::from_stream(stream);
 
     let mut response_headers = HeaderMap::new();
+    response_headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    response_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "sandbox; default-src 'none'".parse().unwrap(),
+    );
     response_headers.insert(
         header::CONTENT_TYPE,
-        meta.mime_type.parse().unwrap_or("application/octet-stream".parse().unwrap()),
+        meta.mime_type
+            .parse()
+            .unwrap_or("application/octet-stream".parse().unwrap()),
     );
     response_headers.insert(header::CONTENT_LENGTH, file_size.into());
     response_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
@@ -582,16 +622,26 @@ pub async fn inspect_handler(
     let meta = state.storage.get_metadata(&digest).await?;
 
     let etag_value = format!("\"sha256:{}\"", digest);
-    if let Some(if_none_match) = headers.get(header::IF_NONE_MATCH).and_then(|h| h.to_str().ok()) {
+    if let Some(if_none_match) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|h| h.to_str().ok())
+    {
         if if_none_match == etag_value || if_none_match == "*" {
             return Ok((StatusCode::NOT_MODIFIED,).into_response());
         }
     }
 
     let mut response_headers = HeaderMap::new();
+    response_headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    response_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "sandbox; default-src 'none'".parse().unwrap(),
+    );
     response_headers.insert(
         header::CONTENT_TYPE,
-        meta.mime_type.parse().unwrap_or("application/octet-stream".parse().unwrap()),
+        meta.mime_type
+            .parse()
+            .unwrap_or("application/octet-stream".parse().unwrap()),
     );
     response_headers.insert(header::CONTENT_LENGTH, meta.size.into());
     response_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
@@ -622,6 +672,9 @@ pub async fn metadata_handler(
 fn parse_range_header(range: &str, file_size: u64) -> Option<(u64, u64)> {
     let range = range.trim();
     if !range.starts_with("bytes=") {
+        return None;
+    }
+    if file_size == 0 {
         return None;
     }
     let spec = &range[6..];
@@ -672,19 +725,28 @@ impl From<StorageError> for AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, msg) = match self.0 {
+            StorageError::InvalidConfig(message) => (StatusCode::BAD_REQUEST, message),
             StorageError::PayloadTooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Payload exceeds maximum allowed size (50 MiB default)",
             ),
             StorageError::NotFound => (StatusCode::NOT_FOUND, "Artifact not found"),
-            StorageError::InvalidDigest => (StatusCode::BAD_REQUEST, "Invalid sha256 digest format"),
+            StorageError::InvalidDigest => {
+                (StatusCode::BAD_REQUEST, "Invalid sha256 digest format")
+            }
             StorageError::IoError(e) => {
                 tracing::error!("I/O Error: {}", e);
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal I/O storage error")
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal I/O storage error",
+                )
             }
             StorageError::JsonError(e) => {
                 tracing::error!("JSON Error: {}", e);
-                (StatusCode::INTERNAL_SERVER_ERROR, "Metadata serialization error")
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Metadata serialization error",
+                )
             }
         };
 

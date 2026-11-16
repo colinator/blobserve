@@ -1,6 +1,6 @@
 # 📦 Blobserve
 
-> **Hardened, out-of-band binary artifact storage server for AI agent tools.**
+> **Authenticated, out-of-band binary artifact storage for trusted agent tools.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org/)
@@ -142,3 +142,34 @@ BLOBSERVE_HEADLESS=1 ./target/release/blobserve
 ## 📄 License
 
 This project is licensed under the [MIT License](LICENSE).
+
+## Development and release checks
+
+```sh
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+python3 -m unittest discover -s tests -p 'test_*.py'
+cargo package --locked --allow-dirty
+```
+
+The service is intended for one owner on a trusted machine/private network.
+It is not a public multi-tenant artifact host. Bearer tokens grant access to all
+artifacts and configuration; use encrypted transport if credentials cross an
+untrusted network. The service does not provide quotas, artifact expiry/GC,
+per-user permissions, malware scanning, or a managed TLS endpoint. Stored bytes
+are opaque; server MIME metadata does not certify their contents.
+
+Authentication fails closed when no token is configured. HTTP token updates
+cannot disable authentication. Change the storage directory through environment
+configuration and restart, rather than while uploads may be active. Protected
+artifact responses use nosniff and a restrictive sandbox policy.
+
+The download helper accepts hashes or artifact URLs on the configured server;
+it never follows redirects with credentials. Downloads are bounded, hash-checked,
+and atomically installed, preserving an existing destination on failure. Uploads
+also refuse redirects. Production callers should supply credentials via the
+environment rather than command-line flags/history.
+
+No packages are published by the checks above. Review source, supported targets,
+and deployment configuration before an actual release.

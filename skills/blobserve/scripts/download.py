@@ -1,97 +1,85 @@
 #!/usr/bin/env python3
-"""
-Blobserve CLI Download Helper (True Chunked Streaming)
-Downloads an artifact from Blobserve in 64 KiB bounded chunks directly to disk with on-the-fly SHA-256 verification.
-Supports Bearer token authentication.
-Zero external dependencies (uses Python standard library).
-"""
-
+"""Bounded, authenticated, atomic Blobserve download with SHA-256 verification."""
 import argparse
 import hashlib
 import os
-import sys
-import urllib.request
+from pathlib import Path
+import re
+import tempfile
 import urllib.error
+import urllib.parse
+import urllib.request
 
 
-def download_artifact(
-    artifact_id_or_hash: str,
-    output_path: str,
-    server_url: str = "http://127.0.0.1:8790",
-    token: str = None,
-    verify_hash: bool = True,
-):
-    token_str = artifact_id_or_hash.strip()
-    if token_str.startswith("http://") or token_str.startswith("https://"):
-        download_url = token_str
-        expected_digest = None
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def download_artifact(artifact_id_or_hash, output_path, server_url="http://127.0.0.1:8790",
+                      token=None, verify_hash=True, max_bytes=50 * 1024 * 1024, timeout=30):
+    base = server_url.rstrip("/")
+    endpoint = urllib.parse.urlsplit(base)
+    if endpoint.scheme not in {"http", "https"} or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+        raise ValueError("Server must be a configured HTTP(S) endpoint without URL credentials")
+    value = artifact_id_or_hash.strip()
+    if value.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlsplit(value)
+        if ((parsed.scheme, parsed.netloc) != (endpoint.scheme, endpoint.netloc)
+                or parsed.query or parsed.fragment or parsed.username or parsed.password):
+            raise ValueError("Artifact URL must belong to the configured Blobserve server")
+        prefix = endpoint.path.rstrip("/") + "/v1/artifacts/sha256/"
+        if not parsed.path.startswith(prefix):
+            raise ValueError("Invalid artifact URL path")
+        digest = parsed.path[len(prefix):]
     else:
-        digest = token_str.replace("sha256:", "")
-        download_url = f"{server_url.rstrip('/')}/v1/artifacts/sha256/{digest}"
-        expected_digest = digest
-
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    req = urllib.request.Request(download_url, headers=headers, method="GET")
-
+        digest = value.removeprefix("sha256:")
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("Expected a lowercase SHA-256 artifact ID")
+    request = urllib.request.Request(base + "/v1/artifacts/sha256/" + digest,
+                                    headers={"Authorization": "Bearer " + token} if token else {})
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
     try:
-        out_dir = os.path.dirname(output_path)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-
-        hasher = hashlib.sha256() if verify_hash else None
-        total_bytes = 0
-        chunk_size = 65536  # 64 KiB bounded chunks
-
-        with urllib.request.urlopen(req) as resp, open(output_path, "wb") as out_f:
-            while True:
-                chunk = resp.read(chunk_size)
-                if not chunk:
-                    break
-                out_f.write(chunk)
-                total_bytes += len(chunk)
-                if hasher:
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+            temp_path = Path(output.name)
+            hasher = hashlib.sha256()
+            size = 0
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+                while chunk := response.read(65536):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("Artifact exceeds configured download limit")
                     hasher.update(chunk)
-
-        if hasher and expected_digest:
-            actual_digest = hasher.hexdigest()
-            if actual_digest.lower() != expected_digest.lower():
-                os.remove(output_path)
-                sys.stderr.write(
-                    f"Error: SHA-256 checksum mismatch!\nExpected: {expected_digest}\nActual:   {actual_digest}\n"
-                )
-                sys.exit(1)
-
-        print(f"Downloaded {total_bytes} bytes to {output_path} (verified SHA-256)")
-    except urllib.error.HTTPError as e:
-        err_msg = e.read().decode("utf-8", errors="replace")
-        sys.stderr.write(f"Download failed (HTTP {e.code}): {err_msg}\n")
-        sys.exit(1)
-    except urllib.error.URLError as e:
-        sys.stderr.write(f"Error connecting to {download_url}: {e}\n")
-        sys.stderr.write("Make sure Blobserve is running and the token is valid.\n")
-        sys.exit(1)
+                    output.write(chunk)
+            if verify_hash and hasher.hexdigest() != digest:
+                raise ValueError("Artifact SHA-256 verification failed")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temp_path, target)
+        temp_path = None
+        return {"path": str(target), "size": size, "verified": bool(verify_hash)}
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Download binary artifact from Blobserve with streaming")
-    parser.add_argument("artifact", help="Artifact ID (e.g. sha256:7b5d...), hash, or direct URL")
-    parser.add_argument("output", help="Local destination file path")
-    parser.add_argument(
-        "--server",
-        default=os.environ.get("BLOBSERVE_URL", "http://127.0.0.1:8790"),
-        help="Blobserve server base URL (default: http://127.0.0.1:8790)",
-    )
-    parser.add_argument(
-        "--token",
-        default=os.environ.get("BLOBSERVE_TOKEN", None),
-        help="Bearer authentication token (or set BLOBSERVE_TOKEN env var)",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifact", help="sha256:ID, hash, or same-server artifact URL")
+    parser.add_argument("output")
+    parser.add_argument("--server", default=os.getenv("BLOBSERVE_URL", "http://127.0.0.1:8790"))
+    parser.add_argument("--token", default=os.getenv("BLOBSERVE_TOKEN"))
+    parser.add_argument("--max-bytes", type=int, default=50 * 1024 * 1024)
     args = parser.parse_args()
-
-    download_artifact(args.artifact, args.output, server_url=args.server, token=args.token)
+    try:
+        result = download_artifact(args.artifact, args.output, args.server, args.token,
+                                   max_bytes=args.max_bytes)
+    except (ValueError, OSError, urllib.error.URLError) as exc:
+        # Do not print server response bodies or request headers containing credentials.
+        parser.exit(1, f"Download failed: {type(exc).__name__}\n")
+    print(f"Downloaded {result['size']} bytes (SHA-256 verified)")
 
 
 if __name__ == "__main__":

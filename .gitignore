@@ -27,3 +27,8 @@ metadata/
 .env
 .env.*
 !.env.example
+
+# Python helper verification
+__pycache__/
+*.py[cod]
+.pytest_cache/

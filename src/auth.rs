@@ -44,7 +44,7 @@ impl FromRequestParts<Arc<AppState>> for AuthGuard {
     ) -> Result<Self, Self::Rejection> {
         let expected_token = match state.config.token() {
             Some(t) if !t.is_empty() => t,
-            _ => return Ok(AuthGuard), // No token required if unconfigured
+            _ => return Err(AuthError::MissingToken), // Fail closed, including library-created configurations
         };
 
         let auth_header = parts

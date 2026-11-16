@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::models::ArtifactReference;
 
 pub enum StorageError {
+    InvalidConfig(&'static str),
     PayloadTooLarge,
     NotFound,
     InvalidDigest,
@@ -32,12 +33,16 @@ impl From<serde_json::Error> for StorageError {
 
 pub struct StorageEngine {
     config: Arc<Config>,
+    commit_lock: tokio::sync::Mutex<()>,
 }
 
 impl StorageEngine {
     pub fn new(config: Arc<Config>) -> Self {
         config.cleanup_tmp_dir();
-        Self { config }
+        Self {
+            config,
+            commit_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
     pub fn is_valid_digest(digest: &str) -> bool {
@@ -51,7 +56,10 @@ impl StorageEngine {
 
     fn metadata_path(&self, digest: &str) -> PathBuf {
         let prefix = &digest[0..2];
-        self.config.metadata_dir().join(prefix).join(format!("{}.json", digest))
+        self.config
+            .metadata_dir()
+            .join(prefix)
+            .join(format!("{}.json", digest))
     }
 
     pub fn format_reference_with_base_url(
@@ -62,7 +70,11 @@ impl StorageEngine {
             .sha256
             .clone()
             .unwrap_or_else(|| meta.artifact_id.replace("sha256:", ""));
-        meta.url = format!("{}/v1/artifacts/sha256/{}", base_url.trim_end_matches('/'), digest);
+        meta.url = format!(
+            "{}/v1/artifacts/sha256/{}",
+            base_url.trim_end_matches('/'),
+            digest
+        );
         meta
     }
 
@@ -80,7 +92,10 @@ impl StorageEngine {
                 .unwrap_or("artifact");
 
             let path = std::path::Path::new(clean_name);
-            let s = path.file_stem().and_then(|f| f.to_str()).unwrap_or("artifact");
+            let s = path
+                .file_stem()
+                .and_then(|f| f.to_str())
+                .unwrap_or("artifact");
             let e = path.extension().and_then(|f| f.to_str()).unwrap_or("");
             (s.to_string(), e.to_string())
         } else {
@@ -148,10 +163,10 @@ impl StorageEngine {
         mime_type: String,
         filename: Option<String>,
     ) -> Result<(bool, ArtifactReference), StorageError> {
-        let tmp_filename = format!("upload_{}.tmp", uuid_like_id());
-        let tmp_path = self.config.tmp_dir().join(&tmp_filename);
-
-        let mut file = File::create(&tmp_path).await?;
+        // RAII cleanup also covers cancelled/disconnected uploads.
+        let temporary = tempfile::NamedTempFile::new_in(self.config.tmp_dir())?;
+        let tmp_path = temporary.path().to_path_buf();
+        let mut file = File::from_std(temporary.reopen()?);
         let mut hasher = Sha256::new();
         let mut total_bytes: u64 = 0;
 
@@ -162,10 +177,7 @@ impl StorageEngine {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = fs::remove_file(&tmp_path).await;
-                    return Err(StorageError::IoError(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        e,
-                    )));
+                    return Err(StorageError::IoError(std::io::Error::other(e)));
                 }
             };
 
@@ -195,14 +207,16 @@ impl StorageEngine {
         let obj_path = self.object_path(&digest);
         let meta_path = self.metadata_path(&digest);
 
+        let _commit = self.commit_lock.lock().await;
+
         // Deduplication check
         if obj_path.exists() {
-            let _ = fs::remove_file(&tmp_path).await;
             self.create_named_symlink(&digest, filename.as_deref(), &mime_type);
 
             if meta_path.exists() {
                 if let Ok(content) = fs::read_to_string(&meta_path).await {
                     if let Ok(meta) = serde_json::from_str::<ArtifactReference>(&content) {
+                        let _ = fs::remove_file(&tmp_path).await;
                         return Ok((false, meta));
                     }
                 }
@@ -244,7 +258,9 @@ impl StorageEngine {
 
         // Write metadata sidecar JSON
         let json_bytes = serde_json::to_vec_pretty(&artifact_ref)?;
-        fs::write(&meta_path, json_bytes).await?;
+        let meta_temporary = tempfile::NamedTempFile::new_in(meta_path.parent().unwrap())?;
+        fs::write(meta_temporary.path(), json_bytes).await?;
+        fs::rename(meta_temporary.path(), &meta_path).await?;
 
         // Create human-readable symlink in named/ folder
         self.create_named_symlink(&digest, filename.as_deref(), &mime_type);
@@ -281,12 +297,4 @@ impl StorageEngine {
         let metadata = file.metadata().await?;
         Ok((file, metadata.len()))
     }
-}
-
-fn uuid_like_id() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{}_{}", duration.as_nanos(), std::process::id())
 }

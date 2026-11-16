@@ -42,16 +42,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
             };
 
-            tracing::info!("Blobserve HTTP server listening on http://{}:{}", current_host, current_port);
+            tracing::info!(
+                "Blobserve HTTP server listening on http://{}:{}",
+                current_host,
+                current_port
+            );
             tracing::info!("Localhost Web Guide: http://127.0.0.1:{}", current_port);
             if current_host == "0.0.0.0" {
                 if let Some(lan_ip) = srv_config.get_lan_ip() {
-                    tracing::info!("Local Network (LAN) URL: http://{}:{}", lan_ip, current_port);
+                    tracing::info!(
+                        "Local Network (LAN) URL: http://{}:{}",
+                        lan_ip,
+                        current_port
+                    );
                 }
             }
 
             if srv_config.token().is_some() {
-                tracing::info!("Bearer Token Auth Active (configured in {:?})", srv_config.config_file_path);
+                tracing::info!(
+                    "Bearer Token Auth Active (configured in {:?})",
+                    srv_config.config_file_path
+                );
             } else {
                 tracing::warn!("Unauthenticated mode active");
             }

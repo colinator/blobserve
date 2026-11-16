@@ -46,13 +46,17 @@ impl Config {
         }
 
         // Security baseline: Default to 127.0.0.1 (Localhost only)
-        let mut default_host = env::var("BLOBSERVE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-        if args.iter().any(|arg| arg == "--listen-all" || arg == "--lan") {
+        let mut default_host =
+            env::var("BLOBSERVE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        if args
+            .iter()
+            .any(|arg| arg == "--listen-all" || arg == "--lan")
+        {
             default_host = "0.0.0.0".to_string();
         }
 
         let config_dir = Self::get_config_dir();
-        let _ = fs::create_dir_all(&config_dir);
+        fs::create_dir_all(&config_dir)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -62,23 +66,27 @@ impl Config {
         let config_file_path = config_dir.join("config.json");
 
         let mut default_data_dir = PathBuf::from(
-            env::var("BLOBSERVE_DATA_DIR").unwrap_or_else(|_| config_dir.join("storage").to_string_lossy().to_string()),
+            env::var("BLOBSERVE_DATA_DIR")
+                .unwrap_or_else(|_| config_dir.join("storage").to_string_lossy().to_string()),
         );
         let mut default_port: u16 = 8790;
-        let mut default_token: Option<String> = env::var("BLOBSERVE_TOKEN").ok().filter(|t| !t.is_empty());
+        let mut default_token: Option<String> =
+            env::var("BLOBSERVE_TOKEN").ok().filter(|t| !t.is_empty());
 
         // Read fixed bootstrap config file
         if config_file_path.exists() {
             if let Ok(content) = fs::read_to_string(&config_file_path) {
                 if let Ok(saved) = serde_json::from_str::<PersistentConfig>(&content) {
-                    if env::var("BLOBSERVE_HOST").is_err() && !args.iter().any(|a| a == "--listen-all" || a == "--lan") {
+                    if env::var("BLOBSERVE_HOST").is_err()
+                        && !args.iter().any(|a| a == "--listen-all" || a == "--lan")
+                    {
                         default_host = saved.host;
                     }
                     if env::var("BLOBSERVE_PORT").is_err() {
                         default_port = saved.port;
                     }
                     if default_token.is_none() {
-                        default_token = saved.token;
+                        default_token = saved.token.filter(|token| !token.trim().is_empty());
                     }
                     if env::var("BLOBSERVE_DATA_DIR").is_err() {
                         default_data_dir = saved.data_dir;
@@ -120,7 +128,7 @@ impl Config {
 
         config.ensure_directories()?;
         config.cleanup_tmp_dir();
-        let _ = config.save_persistent();
+        config.save_persistent()?;
 
         Ok(config)
     }
@@ -176,7 +184,11 @@ impl Config {
 
     pub fn public_base_url(&self) -> String {
         let host = self.host();
-        let effective_host = if host == "0.0.0.0" { "127.0.0.1" } else { &host };
+        let effective_host = if host == "0.0.0.0" {
+            "127.0.0.1"
+        } else {
+            &host
+        };
         format!("http://{}:{}", effective_host, self.port())
     }
 
@@ -198,8 +210,7 @@ impl Config {
             token: self.token(),
             data_dir: self.data_dir(),
         };
-        let json = serde_json::to_string_pretty(&persistent)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let json = serde_json::to_string_pretty(&persistent).map_err(std::io::Error::other)?;
 
         if let Some(parent) = self.config_file_path.parent() {
             fs::create_dir_all(parent)?;
@@ -210,22 +221,18 @@ impl Config {
             }
         }
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            use std::os::unix::fs::PermissionsExt;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true).mode(0o600);
-            let mut file = options.open(&self.config_file_path)?;
-            use std::io::Write;
-            file.write_all(json.as_bytes())?;
-            let _ = fs::set_permissions(&self.config_file_path, fs::Permissions::from_mode(0o600));
-        }
-
-        #[cfg(not(unix))]
-        {
-            fs::write(&self.config_file_path, json)?;
-        }
+        // Write and sync a private temporary file, then replace atomically.
+        // A crash must not truncate the only persisted authentication token.
+        let parent = self.config_file_path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Config has no parent")
+        })?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        use std::io::Write;
+        temporary.write_all(json.as_bytes())?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(&self.config_file_path)
+            .map_err(|error| error.error)?;
 
         Ok(())
     }
@@ -291,7 +298,10 @@ impl Config {
 fn generate_secure_token() -> String {
     let mut buf = [0u8; 32];
     if let Err(e) = getrandom::getrandom(&mut buf) {
-        panic!("Failed to generate secure random token from OS CSPRNG: {}", e);
+        panic!(
+            "Failed to generate secure random token from OS CSPRNG: {}",
+            e
+        );
     }
     hex::encode(buf)
 }
