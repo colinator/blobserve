@@ -3,7 +3,7 @@
 > **Authenticated, out-of-band binary artifact storage for trusted agent tools.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![macOS Menu Bar](https://img.shields.io/badge/macOS-Menu%20Bar%20App-green.svg)]()
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Claude%20%7C%20Antigravity%20%7C%20Codex-purple.svg)](skills/blobserve/SKILL.md)
 
