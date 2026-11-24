@@ -83,14 +83,19 @@ Blobserve pairs content-addressed storage (CAS) with human-friendly browsing:
 
 ## 🤖 Agent Skill & Streaming CLI Helpers
 
-Blobserve includes an auto-discoverable **Agent Skill** in [`skills/blobserve/`](skills/blobserve/SKILL.md) with streaming CLI scripts (64 KiB bounded chunks, zero third-party dependencies):
+Blobserve includes a repository-local **Agent Skill** in [`skills/blobserve/`](skills/blobserve/SKILL.md) with streaming CLI scripts (64 KiB bounded chunks, zero third-party dependencies).
+Supply that guide to the agent or install it in the host's skill directory; a source
+checkout alone does not configure client discovery. Helpers read `BLOBSERVE_URL` and
+`BLOBSERVE_TOKEN` from their environment. Inject credentials locally without printing
+them or placing them in command arguments:
+
 
 ```bash
 # Upload a file:
-python3 skills/blobserve/scripts/upload.py screenshot.png --token $BLOBSERVE_TOKEN
+python3 skills/blobserve/scripts/upload.py screenshot.png
 
 # Download an artifact:
-python3 skills/blobserve/scripts/download.py sha256:7b5d...e3f1 output.png --token $BLOBSERVE_TOKEN
+python3 skills/blobserve/scripts/download.py sha256:7b5d...e3f1 output.png
 ```
 
 ---
