@@ -127,8 +127,6 @@ impl Config {
         };
 
         config.ensure_directories()?;
-        config.cleanup_tmp_dir();
-        config.save_persistent()?;
 
         Ok(config)
     }
@@ -137,49 +135,34 @@ impl Config {
         self.host.read().unwrap().clone()
     }
 
-    pub fn set_host(&self, new_host: String) -> Result<(), std::io::Error> {
-        {
-            let mut guard = self.host.write().unwrap();
-            *guard = new_host;
-        }
-        self.save_persistent()
-    }
-
     pub fn port(&self) -> u16 {
         *self.port.read().unwrap()
-    }
-
-    pub fn set_port(&self, new_port: u16) -> Result<(), std::io::Error> {
-        {
-            let mut guard = self.port.write().unwrap();
-            *guard = new_port;
-        }
-        self.save_persistent()
     }
 
     pub fn token(&self) -> Option<String> {
         self.token.read().unwrap().clone()
     }
 
-    pub fn set_token(&self, new_token: Option<String>) -> Result<(), std::io::Error> {
-        {
-            let mut guard = self.token.write().unwrap();
-            *guard = new_token;
-        }
-        self.save_persistent()
-    }
-
     pub fn data_dir(&self) -> PathBuf {
         self.data_dir.read().unwrap().clone()
     }
 
-    pub fn set_data_dir(&self, new_dir: PathBuf) -> Result<(), std::io::Error> {
-        {
-            let mut guard = self.data_dir.write().unwrap();
-            *guard = new_dir;
+    pub fn persistent(&self) -> PersistentConfig {
+        PersistentConfig {
+            host: self.host(),
+            port: self.port(),
+            token: self.token(),
+            data_dir: self.data_dir(),
         }
-        self.ensure_directories()?;
-        self.save_persistent()
+    }
+
+    /// Called by the serialized HTTP supervisor after binding the replacement listener.
+    pub fn commit(&self, next: &PersistentConfig) -> Result<(), std::io::Error> {
+        self.write_persistent(next)?;
+        *self.host.write().unwrap() = next.host.clone();
+        *self.port.write().unwrap() = next.port;
+        *self.token.write().unwrap() = next.token.clone();
+        Ok(())
     }
 
     pub fn public_base_url(&self) -> String {
@@ -189,7 +172,12 @@ impl Config {
         } else {
             &host
         };
-        format!("http://{}:{}", effective_host, self.port())
+        let authority = if effective_host.contains(':') {
+            format!("[{effective_host}]")
+        } else {
+            effective_host.to_string()
+        };
+        format!("http://{}:{}", authority, self.port())
     }
 
     pub fn lan_base_url(&self) -> String {
@@ -204,13 +192,11 @@ impl Config {
     }
 
     pub fn save_persistent(&self) -> Result<(), std::io::Error> {
-        let persistent = PersistentConfig {
-            host: self.host(),
-            port: self.port(),
-            token: self.token(),
-            data_dir: self.data_dir(),
-        };
-        let json = serde_json::to_string_pretty(&persistent).map_err(std::io::Error::other)?;
+        self.write_persistent(&self.persistent())
+    }
+
+    fn write_persistent(&self, persistent: &PersistentConfig) -> Result<(), std::io::Error> {
+        let json = serde_json::to_string_pretty(persistent).map_err(std::io::Error::other)?;
 
         if let Some(parent) = self.config_file_path.parent() {
             fs::create_dir_all(parent)?;

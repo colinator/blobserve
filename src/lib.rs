@@ -1,7 +1,9 @@
 pub mod auth;
 pub mod config;
+pub mod filenames;
 pub mod handlers;
 pub mod models;
+pub mod runtime;
 pub mod storage;
 pub mod tray;
 
@@ -18,6 +20,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(handlers::root_guide_handler))
         .route("/health", get(handlers::health_handler))
+        .route("/agent-guide", get(handlers::agent_guide_handler))
         .route(
             "/v1/config",
             get(handlers::get_config_handler).post(handlers::update_config_handler),

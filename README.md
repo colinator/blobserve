@@ -7,7 +7,10 @@
 [![macOS Menu Bar](https://img.shields.io/badge/macOS-Menu%20Bar%20App-green.svg)]()
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Claude%20%7C%20Antigravity%20%7C%20Codex-purple.svg)](skills/blobserve/SKILL.md)
 
-Blobserve eliminates context pollution in LLM toolchains by transferring heavy binary payloads (images, video streams, audio, PDFs, archives, and base64 strings) out-of-band.
+Blobserve transfers binary files out-of-band so agent tools can pass compact references
+instead of repeating base64 in model text. It is a separate HTTP service, not an MCP
+server or a built-in image-inspection tool. Live video streaming and durable artifact
+storage have different lifetimes: store selected frames rather than every frame.
 
 Producers upload raw bytes directly to Blobserve, returning only a compact, content-addressed JSON reference handle (`{"store": "local-blobserve", "artifact_id": "sha256:..."}`). Downstream consumer tools fetch the binary payload out-of-band using the reference.
 
@@ -27,13 +30,16 @@ but MUST NEVER be placed in model text fields or tool call text arguments.
 * **Localhost-by-Default:** Listens strictly on `127.0.0.1:8790` by default. Exposure to the local network (`0.0.0.0`) requires explicit configuration or `--listen-all`.
 * **Constant-Time Bearer Token Authentication:** Auto-generates a secure 32-byte hex token on first run (saved in `config.json`), and enforces constant-time Bearer token verification on all upload, download, metadata, and config endpoints.
 * **Bounded Uploads & Startup Hygiene:** 50 MiB default payload ceiling (configurable via `BLOBSERVE_MAX_ARTIFACT_BYTES`), with automatic startup purging of orphaned `.tmp` files.
-* **HTTP Range Support:** Full `Range: bytes=start-end` support for seekable audio/video streaming.
+* **HTTP Range Support:** Single byte ranges, including suffix and open-ended ranges.
+* **Exclusive storage ownership:** One running process owns each local storage directory.
+  A second instance exits before cleaning temporary uploads. The lock file stays on disk;
+  its OS lock is released when the owner exits. Do not delete the file to bypass a lock.
 
 ---
 
 ## 👁️ Model-Vision Integration Modes
 
-When passing visual artifacts through vision-capable models (e.g. Claude 3.5 Sonnet, Gemini 1.5 Pro, GPT-4o), Blobserve supports two canonical integration modes:
+Producer integrations can use either pattern with a vision-capable client:
 
 ### Mode 1: Dual Return (Immediate Vision + Out-of-Band Handle)
 The producer streams raw bytes to Blobserve, and returns **both** native MCP `ImageContent` and the structured `artifact` handle:
@@ -53,7 +59,8 @@ The producer streams raw bytes to Blobserve, and returns **both** native MCP `Im
   }
 }
 ```
-* **Benefit:** The vision model inspects the image immediately, while downstream consumer tools receive only the compact `artifact` reference (zero context pollution in subsequent tool calls).
+* **Benefit:** A compatible client can inspect native image content while downstream tools pass only
+  the handle. Verify actual image visibility; a successful transfer alone is not vision.
 
 ### Mode 2: Vision Adaptor (Single Transfer on Demand)
 The producer returns only `{"store": "local-blobserve", "artifact_id": "sha256:..."}`. A separate vision-inspection adapter retrieves and provides `ImageContent` only when inspection is required.
@@ -65,7 +72,7 @@ The producer returns only `{"store": "local-blobserve", "artifact_id": "sha256:.
 Blobserve pairs content-addressed storage (CAS) with human-friendly browsing:
 
 ```text
-.blobserve/
+.blobserve/storage/
 ├── objects/ab/7b5d...      (Immutable, deduplicated binary payloads)
 ├── metadata/ab/7b5d...json (JSON sidecar descriptors)
 └── named/                  (Human-readable symlinks with live macOS Finder thumbnails)
@@ -105,9 +112,13 @@ python3 skills/blobserve/scripts/download.py sha256:7b5d...e3f1 output.png
 ### 1. Build and Run
 
 ```bash
-cargo build --release
+cargo build --release --locked
 ./target/release/blobserve
 ```
+
+Build prerequisites: Rust/Cargo 1.91+; the checked-in lockfile is used by
+`cargo build --release --locked`. On macOS the native tray build also requires
+the Xcode command-line tools.
 
 On macOS, Blobserve attaches a native **`📦`** status bar item to your top menu bar.
 
@@ -121,11 +132,48 @@ BLOBSERVE_HEADLESS=1 ./target/release/blobserve
 
 ---
 
+## Configuration and operation
+
+Defaults are `~/.blobserve/config.json`, `~/.blobserve/storage`, and
+`http://127.0.0.1:8790`. First startup generates and saves a token privately.
+Inject that token into client environments without printing the configuration file.
+Helpers read `BLOBSERVE_URL` and `BLOBSERVE_TOKEN`; `BLOBSERVE_URL` configures clients,
+not the server listener.
+
+| Server setting | Environment variable |
+| --- | --- |
+| Configuration directory | `BLOBSERVE_CONFIG_DIR` |
+| Artifact storage directory | `BLOBSERVE_DATA_DIR` |
+| Bind IP address | `BLOBSERVE_HOST` |
+| Port | `BLOBSERVE_PORT` |
+| Bearer token | `BLOBSERVE_TOKEN` |
+| Maximum upload bytes | `BLOBSERVE_MAX_ARTIFACT_BYTES` |
+| Headless mode | `BLOBSERVE_HEADLESS=1` |
+
+Environment values override saved settings; `--listen-all`/`--lan` explicitly select
+`0.0.0.0`. Saved binding and credentials persist across restarts. HTTP configuration
+updates bind the replacement address and persist the complete update before retiring
+the old listener. A rejected bind leaves the current listener, credentials and saved
+configuration intact. Overlapping addresses (such as changing loopback to all interfaces
+on the same port) require a different port or a restart. Startup bind/lock failures exit
+with an error instead of leaving a process alive without a server.
+
+Stop the service before changing `BLOBSERVE_DATA_DIR`. The tray explains this restart
+requirement; neither HTTP nor the tray changes active storage. Existing files are not
+migrated automatically. On shutdown the HTTP supervisor drains requests for up to five
+seconds, then cancels remaining requests; interrupted uploads must be retried.
+
+The web page links to `/agent-guide`; the tray's copied instructions embed the same
+[skill](skills/blobserve/SKILL.md), plus the actual local endpoint. Installing the skill
+alone supplies the helpers and directions, not the server binary. The endpoint must be
+reachable from the consumer host; localhost is host-specific.
+
 ## 🔌 HTTP API Reference
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/` | None | Web documentation & security settings UI |
+| `GET` | `/agent-guide` | None | Maintained agent instructions as Markdown |
 | `GET` | `/health` | None | Public health check (`{"status": "ok"}`) |
 | `GET` | `/v1/config` | Bearer | Protected view of configuration & network URLs |
 | `POST` | `/v1/config` | Bearer | Protected dynamic port rebind and config updates |
@@ -135,6 +183,20 @@ BLOBSERVE_HEADLESS=1 ./target/release/blobserve
 | `GET` | `/v1/artifacts/sha256/:digest/metadata` | Bearer | Retrieve canonical JSON metadata descriptor |
 
 ---
+
+### Filename and metadata contract
+
+Upload bytes as the request body with `Content-Type`. For Unicode filenames use
+`X-Artifact-Filename-Encoded`: percent-encoded UTF-8, without a `filename*=` prefix.
+The Python upload helper does this automatically. Legacy ASCII
+`X-Artifact-Filename` is still accepted; the encoded header takes precedence. Invalid
+encoded UTF-8 and control characters are rejected before storing the upload. Download
+responses use `Content-Disposition: inline; filename*=UTF-8''...`.
+
+Artifact identity is the SHA-256 of the bytes. Re-uploading identical bytes retains the
+first stored filename/MIME metadata; it may create an additional human-readable shortcut.
+A declared MIME type is not content validation. Store references are resolved using the
+consumer's configured endpoint, not by trusting a handle's `url` field.
 
 ## 🛡️ Consumer Security Contract
 
@@ -154,6 +216,7 @@ This project is licensed under the [MIT License](LICENSE).
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
+# cargo test above builds the executable required by process-level Python tests.
 python3 -m unittest discover -s tests -p 'test_*.py'
 cargo package --locked --allow-dirty
 ```

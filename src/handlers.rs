@@ -6,7 +6,6 @@ use axum::{
     Json,
 };
 use std::io::SeekFrom;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
@@ -24,7 +23,7 @@ use crate::{
 pub struct AppState {
     pub config: Arc<Config>,
     pub storage: StorageEngine,
-    pub rebind_tx: tokio::sync::mpsc::Sender<u16>,
+    pub config_tx: tokio::sync::mpsc::Sender<crate::runtime::ConfigChange>,
 }
 
 fn resolve_base_url(headers: &HeaderMap, state: &AppState) -> String {
@@ -46,6 +45,13 @@ fn resolve_base_url(headers: &HeaderMap, state: &AppState) -> String {
     }
 
     configured_public
+}
+
+pub async fn agent_guide_handler() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        include_str!("../skills/blobserve/SKILL.md"),
+    )
 }
 
 pub async fn root_guide_handler() -> Html<&'static str> {
@@ -218,7 +224,7 @@ pub async fn root_guide_handler() -> Html<&'static str> {
         <span class="logo-icon">📦</span>
         <div>
           <h1>Blobserve</h1>
-          <p style="color: var(--text-muted); font-size: 1rem; margin: 0;">Hardened Out-of-Band Binary Artifact Server</p>
+          <p style="color: var(--text-muted); font-size: 1rem; margin: 0;">Authenticated Binary Artifact Server</p>
         </div>
       </div>
       <span class="badge" id="statusBadge">🔒 Authenticated</span>
@@ -230,12 +236,12 @@ pub async fn root_guide_handler() -> Html<&'static str> {
       <p>Configure network binding and authentication token:</p>
 
       <div class="rule-callout" style="margin-top: 1.25rem;">
-        <strong>Bearer Authentication Active:</strong> Your secret token is stored locally in <code>~/.blobserve/config.json</code> (permissions: <code>0600</code>). You can copy it via the macOS Menu Bar app or pass it via <code>Authorization: Bearer &lt;token&gt;</code>.
+        <strong>Bearer Authentication Active:</strong> Your secret token is stored locally in <code>~/.blobserve/config.json</code> (permissions: <code>0600</code>). Read it locally into your client environment without printing it, and send it via <code>Authorization: Bearer &lt;token&gt;</code>.
       </div>
 
       <div style="display: flex; flex-wrap: wrap; gap: 1.5rem; margin-top: 1.25rem;">
         <div class="form-group" style="flex: 1; min-width: 240px;">
-          <label for="hostSelect">Network Binding:</label>
+          <label for="hostSelect">Network Binding (overlapping binds need a new port or restart):</label>
           <select id="hostSelect">
             <option value="127.0.0.1">127.0.0.1 (This Mac Only - Safe Default)</option>
             <option value="0.0.0.0">0.0.0.0 (Allow LAN / Other Devices)</option>
@@ -279,15 +285,13 @@ pub async fn root_guide_handler() -> Html<&'static str> {
     <!-- Agent Skill Card -->
     <div class="card">
       <h2>🤖 Agent Skill & Streaming CLI Helpers</h2>
-      <p>Install the auto-discoverable skill for Claude, Antigravity, or Codex:</p>
-      <div class="code-block">cp -r ./skills/blobserve ~/.gemini/antigravity/skills/</div>
-      <p>Streaming helper scripts (bounded 64 KiB chunks, zero dependencies):</p>
-      <div class="code-block">
-# Upload with token:
-python3 skills/blobserve/scripts/upload.py screenshot.png --token &lt;token&gt;
-
-# Download with token:
-python3 skills/blobserve/scripts/download.py sha256:... output.png --token &lt;token&gt;</div>
+      <p>Read the <a href="/agent-guide">Blobserve agent guide</a>. Supply it explicitly to your agent,
+      or install the skill folder in the location supported by your agent host. A source checkout alone
+      does not configure discovery. Helper scripts accompany the skill.</p>
+      <p>Set <code>BLOBSERVE_URL</code> and inject <code>BLOBSERVE_TOKEN</code> locally.
+      Keep tokens out of command arguments, prompts and logs.</p>
+      <div class="code-block">python3 &lt;skill-dir&gt;/scripts/upload.py screenshot.png
+python3 &lt;skill-dir&gt;/scripts/download.py sha256:&lt;64-hex-digest&gt; output.png</div>
     </div>
 
     <div class="card">
@@ -344,10 +348,7 @@ python3 skills/blobserve/scripts/download.py sha256:... output.png --token &lt;t
           window.location.href = result.redirect_url;
         }, 600);
       } catch (e) {
-        toast.innerText = 'Rebind initiated. Reconnecting...';
-        setTimeout(() => {
-          window.location.port = port;
-        }, 1000);
+        toast.innerText = 'Could not confirm the update. Check the current service and logs before retrying.';
       }
     }
   </script>
@@ -385,86 +386,16 @@ pub async fn update_config_handler(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateConfigRequest>,
 ) -> Result<Json<UpdateConfigResponse>, AppError> {
-    // Validate the whole request before changing any live configuration.
-    if payload
-        .token
-        .as_ref()
-        .is_some_and(|token| token.trim().is_empty())
-        || payload.port == Some(0)
-        || payload
-            .host
-            .as_ref()
-            .is_some_and(|host| host.parse::<std::net::IpAddr>().is_err())
-        || payload
-            .data_dir
-            .as_ref()
-            .is_some_and(|dir| std::path::Path::new(dir) != state.config.data_dir())
-    {
-        return Err(StorageError::InvalidConfig("Token cannot be blank; host must be an IP; port must be nonzero; change storage directory only at restart").into());
-    }
-    if let Some(ref new_dir_str) = payload.data_dir {
-        let new_dir = PathBuf::from(new_dir_str);
-        state
-            .config
-            .set_data_dir(new_dir)
-            .map_err(StorageError::IoError)?;
-    }
-
-    if let Some(ref new_token) = payload.token {
-        let token_val = if new_token.is_empty() {
-            None
-        } else {
-            Some(new_token.clone())
-        };
-        state
-            .config
-            .set_token(token_val)
-            .map_err(StorageError::IoError)?;
-    }
-
-    let mut rebind_needed = false;
-    let target_host = if let Some(ref new_host) = payload.host {
-        if new_host != &state.config.host() {
-            state
-                .config
-                .set_host(new_host.clone())
-                .map_err(StorageError::IoError)?;
-            rebind_needed = true;
-        }
-        new_host.clone()
-    } else {
-        state.config.host()
-    };
-
-    let target_port = if let Some(new_port) = payload.port {
-        if new_port != state.config.port() {
-            state
-                .config
-                .set_port(new_port)
-                .map_err(StorageError::IoError)?;
-            rebind_needed = true;
-        }
-        new_port
-    } else {
-        state.config.port()
-    };
-
-    if rebind_needed {
-        let _ = state.rebind_tx.send(target_port).await;
-    }
-
-    let redirect_url = format!("http://127.0.0.1:{}/", target_port);
-
-    Ok(Json(UpdateConfigResponse {
-        status: if rebind_needed {
-            "rebound".to_string()
-        } else {
-            "updated".to_string()
-        },
-        host: target_host,
-        port: target_port,
-        redirect_url,
-    }))
+    let (reply, response) = tokio::sync::oneshot::channel();
+    state
+        .config_tx
+        .send(crate::runtime::ConfigChange { payload, reply })
+        .await
+        .map_err(|_| StorageError::Unavailable("Server configuration supervisor is unavailable"))?;
+    let result = response
+        .await
+        .map_err(|_| StorageError::Unavailable("Server configuration supervisor stopped"))??;
+    Ok(Json(result))
 }
 
 pub async fn health_handler() -> Json<HealthResponse> {
@@ -485,10 +416,21 @@ pub async fn upload_handler(
         .unwrap_or("application/octet-stream")
         .to_string();
 
-    let filename = headers
-        .get("X-Artifact-Filename")
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
+    let filename = if let Some(encoded) = headers.get("X-Artifact-Filename-Encoded") {
+        let value = encoded
+            .to_str()
+            .map_err(|_| StorageError::InvalidConfig("Invalid encoded filename"))?;
+        Some(
+            crate::filenames::decode(value).ok_or(StorageError::InvalidConfig(
+                "Invalid UTF-8 percent-encoded filename",
+            ))?,
+        )
+    } else {
+        headers
+            .get("X-Artifact-Filename")
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_string)
+    };
 
     let (is_new, raw_ref) = state
         .storage
@@ -564,7 +506,7 @@ pub async fn download_handler(
                 response_headers.insert(header::ETAG, etag_value.parse().unwrap());
 
                 if let Some(ref filename) = meta.filename {
-                    let disposition = format!("inline; filename=\"{}\"", filename);
+                    let disposition = crate::filenames::disposition(filename);
                     if let Ok(val) = disposition.parse() {
                         response_headers.insert(header::CONTENT_DISPOSITION, val);
                     }
@@ -604,7 +546,7 @@ pub async fn download_handler(
     response_headers.insert(header::ETAG, etag_value.parse().unwrap());
 
     if let Some(ref filename) = meta.filename {
-        let disposition = format!("inline; filename=\"{}\"", filename);
+        let disposition = crate::filenames::disposition(filename);
         if let Ok(val) = disposition.parse() {
             response_headers.insert(header::CONTENT_DISPOSITION, val);
         }
@@ -648,7 +590,7 @@ pub async fn inspect_handler(
     response_headers.insert(header::ETAG, etag_value.parse().unwrap());
 
     if let Some(ref filename) = meta.filename {
-        let disposition = format!("inline; filename=\"{}\"", filename);
+        let disposition = crate::filenames::disposition(filename);
         if let Ok(val) = disposition.parse() {
             response_headers.insert(header::CONTENT_DISPOSITION, val);
         }
@@ -725,6 +667,7 @@ impl From<StorageError> for AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, msg) = match self.0 {
+            StorageError::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             StorageError::InvalidConfig(message) => (StatusCode::BAD_REQUEST, message),
             StorageError::PayloadTooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,

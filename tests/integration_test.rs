@@ -1,19 +1,12 @@
-use blobserve::{
-    config::Config, create_router, handlers::AppState, models::ArtifactReference,
-    storage::StorageEngine,
-};
+use blobserve::{config::Config, models::ArtifactReference, runtime::HttpServer};
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 
-async fn spawn_test_server(
-    token: Option<String>,
-    max_bytes: u64,
-) -> (String, TempDir, mpsc::Receiver<u16>) {
+async fn spawn_test_server(token: Option<String>, max_bytes: u64) -> (String, TempDir, HttpServer) {
     let temp_dir = TempDir::new().unwrap();
     let data_dir: PathBuf = temp_dir.path().join("storage");
     let config_file_path = temp_dir.path().join("config.json");
@@ -32,23 +25,9 @@ async fn spawn_test_server(
         headless: true,
     });
 
-    config.ensure_directories().unwrap();
-
-    let storage = StorageEngine::new(config.clone());
-    let (rebind_tx, rebind_rx) = mpsc::channel(16);
-    let state = Arc::new(AppState {
-        config: config.clone(),
-        storage,
-        rebind_tx,
-    });
-
-    let app = create_router(state);
-
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    (base_url, temp_dir, rebind_rx)
+    drop(listener);
+    let server = HttpServer::start(config).await.unwrap();
+    (base_url, temp_dir, server)
 }
 
 #[tokio::test]
@@ -105,7 +84,7 @@ async fn test_unauthorized_access() {
 #[tokio::test]
 async fn test_config_endpoint_security() {
     let token = "super-secret-token-xyz";
-    let (base_url, _dir, mut rx) = spawn_test_server(Some(token.to_string()), 1024 * 1024).await;
+    let (base_url, _dir, _server) = spawn_test_server(Some(token.to_string()), 1024 * 1024).await;
     let client = Client::new();
 
     // 1. GET /v1/config without token MUST be rejected with 401
@@ -136,21 +115,31 @@ async fn test_config_endpoint_security() {
         .unwrap();
     assert_eq!(res3.status(), StatusCode::UNAUTHORIZED);
 
+    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next_port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+
     // 4. POST /v1/config with valid Bearer token -> 200
     let res4 = client
         .post(format!("{}/v1/config", base_url))
         .header("Authorization", format!("Bearer {}", token))
-        .json(&serde_json::json!({ "port": 9999 }))
+        .json(&serde_json::json!({ "port": next_port }))
         .send()
         .await
         .unwrap();
     assert_eq!(res4.status(), StatusCode::OK);
     let update_body: serde_json::Value = res4.json().await.unwrap();
     assert_eq!(update_body["status"], "rebound");
-    assert_eq!(update_body["port"], 9999);
-
-    let rebound_port = rx.recv().await.unwrap();
-    assert_eq!(rebound_port, 9999);
+    assert_eq!(update_body["port"], next_port);
+    assert_eq!(
+        client
+            .get(format!("http://127.0.0.1:{next_port}/health"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -553,4 +542,144 @@ async fn test_duplicate_upload_repairs_missing_metadata() {
         .unwrap()
         .status()
         .is_success());
+}
+
+#[tokio::test]
+async fn test_failed_rebind_keeps_listener_token_and_saved_configuration() {
+    let (base, directory, _server) = spawn_test_server(Some("original".into()), 1024).await;
+    let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let original = std::fs::read(directory.path().join("config.json")).unwrap();
+    let client = Client::new();
+    let result = client
+        .post(format!("{base}/v1/config"))
+        .bearer_auth("original")
+        .json(&serde_json::json!({"port":busy.local_addr().unwrap().port(),"token":"replacement"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        std::fs::read(directory.path().join("config.json")).unwrap(),
+        original
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/config"))
+            .bearer_auth("original")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/config"))
+            .bearer_auth("replacement")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn test_unicode_filename_roundtrip_and_malformed_header() {
+    let (base, _directory, _server) = spawn_test_server(Some("secret".into()), 1024).await;
+    let client = Client::new();
+    let result = client
+        .post(format!("{base}/v1/artifacts"))
+        .bearer_auth("secret")
+        .header("X-Artifact-Filename-Encoded", "cube-%F0%9F%A4%96.png")
+        .body("unicode")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::CREATED);
+    let meta: ArtifactReference = result.json().await.unwrap();
+    assert_eq!(meta.filename.as_deref(), Some("cube-🤖.png"));
+    let response = client
+        .get(meta.url)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["Content-Disposition"],
+        "inline; filename*=UTF-8''cube-%F0%9F%A4%96.png"
+    );
+    assert_eq!(response.bytes().await.unwrap(), "unicode");
+    for value in ["%FF", "%0A", "%", ""] {
+        let result = client
+            .post(format!("{base}/v1/artifacts"))
+            .bearer_auth("secret")
+            .header("X-Artifact-Filename-Encoded", value)
+            .body("bad")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn test_persist_failure_preserves_live_token_and_listener() {
+    let (base, directory, _server) = spawn_test_server(Some("original".into()), 1024).await;
+    let path = directory.path().join("config.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next_port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+    let client = Client::new();
+    let result = client
+        .post(format!("{base}/v1/config"))
+        .bearer_auth("original")
+        .json(&serde_json::json!({"port":next_port,"token":"replacement"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/config"))
+            .bearer_auth("original")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/v1/config"))
+            .bearer_auth("replacement")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // Replacement listener must have been released when persistence failed.
+    let _available = TcpListener::bind(("127.0.0.1", next_port)).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_public_agent_guide_is_the_packaged_skill() {
+    let (base, _directory, _server) = spawn_test_server(Some("secret".into()), 1024).await;
+    let response = Client::new()
+        .get(format!("{base}/agent-guide"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["Content-Type"],
+        "text/markdown; charset=utf-8"
+    );
+    assert_eq!(
+        response.text().await.unwrap(),
+        include_str!("../skills/blobserve/SKILL.md")
+    );
 }

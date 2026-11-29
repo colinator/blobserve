@@ -1,129 +1,97 @@
 ---
 name: blobserve
-description: Use configured Blobserve storage for out-of-band binary handoff between trusted agent tools, with verified artifact downloads and optional native image inspection.
+description: Use configured Blobserve storage for out-of-band binary handoff between trusted agent tools, with verified downloads and optional native image inspection.
 ---
 
-# Blobserve Skill
+# Blobserve
 
-Blobserve provides out-of-band binary artifact storage for AI agent toolchains.
+Blobserve is an authenticated HTTP artifact store, not an MCP server or a vision
+adapter. Producer/consumer code transfers bytes; the agent passes compact handles.
+Use existing direct file publishers when they already meet the task's needs.
 
-## Setup and discovery
+## Connect
 
-Read the repository README to build/start the service. This repository-local skill
-must be explicitly supplied to the agent or installed in its host's skill directory;
-its presence here alone does not configure a client. Helpers live under this skill's
-`scripts/` directory. Set `BLOBSERVE_URL` and inject `BLOBSERVE_TOKEN` in the
-publisher/consumer environment. Helpers read both variables; avoid command-line tokens
-and never print credentials into tool output, prompts, or commits. Use a trusted
-single-owner/local-network deployment; this is not a public multi-tenant service.
+Use the configured `BLOBSERVE_URL` (default `http://127.0.0.1:8790`) and inject
+`BLOBSERVE_TOKEN` into producer/consumer environments. Helpers read both variables.
+Never put credentials in prompts, printed tool output, command-line arguments or
+commits. If the service is not configured, report the missing endpoint/credential;
+do not guess tokens, silently change the binding or launch a duplicate instance.
 
-A handle alone is not vision. Verify that your client can inspect native image blocks
-or provide an explicit fetch-and-inspect tool; never claim to have seen a handle.
-For Ariel, `ARIEL_IMAGE_RETURN_MODE=inline+artifact` returns both; `artifact` alone
-requires a separate inspection path. Showwork stores its own uploaded evidence and
-does not automatically resolve Blobserve references.
+`GET /health` is public liveness; a successful authenticated transfer verifies
+access. All `/v1/` endpoints require `Authorization: Bearer <token>`. The token
+grants access to all artifacts and configuration. Use a trusted single-owner
+machine/network and encrypted transport across untrusted networks.
 
-## The Core Rule
+When running from a source checkout, build with `cargo build --release --locked`
+(Rust 1.91+) and start `target/release/blobserve --headless`. If only this skill
+folder is installed, it does not include the server: use an existing configured
+service or obtain the server separately. This skill includes the helpers below;
+resolve their paths relative to this SKILL.md, not the current working directory.
 
-> **Binary data and base64 strings must NEVER be emitted into model text fields, prompt contexts, or tool call text arguments.**
+Source startup defaults: config `~/.blobserve/config.json`, storage
+`~/.blobserve/storage`, listening at `127.0.0.1:8790`. A token is generated on first
+startup. Trusted local code may read it from the config and inject it into its own
+environment without printing the file. `BLOBSERVE_CONFIG_DIR`, `BLOBSERVE_DATA_DIR`,
+`BLOBSERVE_HOST`, `BLOBSERVE_PORT`, and `BLOBSERVE_TOKEN` override saved settings.
+Storage has one running owner; changing its directory requires restart. Existing
+artifacts are not migrated. Saved LAN binding persists across restarts.
 
-When a workflow uses Blobserve for binary handoff, producer code uploads bytes directly
-and returns a compact content-addressed handle. Existing direct file publishers (such
-as Showwork Python uploads) can transfer bytes without a Blobserve detour. Native MCP
-image content is permitted for vision; never substitute base64 in text fields.
+## Transfer files
 
----
+Run helpers through Python 3.9+ (standard library only):
 
-## 👁️ Model-Vision Integration Modes
+```sh
+python3 <skill-dir>/scripts/upload.py /absolute/path/image.png
+python3 <skill-dir>/scripts/download.py sha256:<64-lowercase-hex-digest> /absolute/path/image.png
+```
 
-When working with a vision-capable client, choose one of these two integration modes:
+The upload prints metadata, never file bytes. A handle contains:
 
-### Mode 1: Dual Return (Immediate Vision + Out-of-Band Handle)
-The tool streams raw bytes to Blobserve, and returns **both** native MCP `ImageContent` and the structured `artifact` handle:
 ```json
-{
-  "content": [
-    {
-      "type": "image",
-      "data": "<base64_only_inside_mcp_image_block>",
-      "mimeType": "image/jpeg"
-    },
-    {
-      "type": "text",
-      "text": "Captured frame saved to Blobserve."
-    }
-  ],
-  "structuredContent": {
-    "artifact": {
-      "store": "local-blobserve",
-      "artifact_id": "sha256:7b5d8a9f2c1e4d3b...",
-      "mime_type": "image/jpeg",
-      "size": 123456
-    }
-  }
-}
-```
-* **Why:** The vision model inspects the image immediately, while downstream tools receive only the compact `artifact` reference (without repeating binary text).
-
-### Mode 2: Vision Adaptor (Two-Step on Demand)
-The producer returns only `{"store": "local-blobserve", "artifact_id": "sha256:..."}`. A separate vision-inspection tool fetches and inspects the artifact only when needed.
-
----
-
-## 🚀 Streaming CLI Helper Usage
-
-The skill includes standalone streaming helper scripts (bounded 64 KiB chunks, zero external dependencies):
-
-### 1. Uploading a binary file (Producer)
-
-```bash
-python3 <skill-dir>/scripts/upload.py /path/to/image.png
+{"store":"local-blobserve","artifact_id":"sha256:<64-lowercase-hex-digest>","mime_type":"image/png","size":123456}
 ```
 
-**Output:**
-```json
-{
-  "store": "local-blobserve",
-  "artifact_id": "sha256:7b5d8a9f2c1e4d3b...",
-  "url": "http://127.0.0.1:8790/v1/artifacts/sha256/7b5d8a9f2c1e4d3b...",
-  "sha256": "7b5d8a9f2c1e4d3b...",
-  "mime_type": "image/png",
-  "size": 492048,
-  "filename": "image.png",
-  "created_at": "2026-08-16T21:00:00Z"
-}
-```
+Other fields can include `sha256`, `url`, `filename` and `created_at`. Map `store`
+to your configured endpoint/credentials. Do not use arbitrary handle URLs as fetch
+targets. The download helper accepts a digest, artifact ID, or artifact URL on that
+configured server. It refuses redirects, verifies SHA-256, and atomically replaces
+the destination only after success. Reads are bounded to 64 KiB chunks and 50 MiB
+by default (`--max-bytes` changes the download ceiling). Failures preserve an
+existing destination. Uploads also refuse redirects; the server defaults to a
+50 MiB upload limit (`BLOBSERVE_MAX_ARTIFACT_BYTES` at startup).
 
-### 2. Downloading an artifact (Consumer)
+For direct integrations: `POST /v1/artifacts` streams the raw body with Content-Type;
+optional `X-Artifact-Filename-Encoded` carries a UTF-8 percent-encoded filename.
+Legacy ASCII `X-Artifact-Filename` remains accepted. `GET`/`HEAD`
+`/v1/artifacts/sha256/<digest>` retrieve bytes/headers; append `/metadata` for JSON.
+Duplicate bytes retain the first stored MIME/filename metadata, even if the new
+upload supplied different metadata. Hash verification proves byte identity, not
+content safety, physical accuracy or calibration.
 
-Downloads directly to disk in bounded 64 KiB chunks with on-the-fly SHA-256 verification:
+## Inspect images and publish results
 
-```bash
-python3 <skill-dir>/scripts/download.py sha256:7b5d8a9f2c1e4d3b... /path/to/destination.png
-```
+Keep binary/base64 out of model text and textual tool arguments. Native MCP
+`ImageContent` is a separate, permitted vision channel. A handle alone is not
+vision: fetch to a file and use an available image-inspection tool, or have producer
+code return native image content alongside the handle. If the client cannot
+inspect pixels, state that limit; do not claim to have seen the image.
 
----
+Ariel's `ARIEL_IMAGE_RETURN_MODE=inline+artifact` provides both; `artifact` requires
+a separate inspection path. Showwork does not automatically resolve Blobserve
+handles: trusted code downloads/verifies the bytes and publishes them through
+Showwork's Python/CLI client. These are optional integrations, not prerequisites.
 
-## 🔌 HTTP API Endpoints
+## Recover
 
-Blobserve runs locally on `http://127.0.0.1:8790` (and `http://<lan-ip>:8790` when LAN is enabled):
+- Connection refused: check the configured address and service logs. A localhost
+  address on the agent host cannot reach a service on another machine.
+- HTTP 401: check credential injection privately; do not print the token.
+- HTTP 413/download limit: reduce the payload or deliberately configure the relevant
+  limit. Do not retry unchanged indefinitely.
+- Hash mismatch: reject the bytes and preserve the old destination; investigate.
+- Storage lock/bind failure: an instance may already own the directory or address.
+  Inspect it before starting another; do not delete the lock file to bypass it.
 
-* `POST /v1/artifacts` — Stream binary body (Header: `Authorization: Bearer <token>`, `Content-Type`, `X-Artifact-Filename`).
-* `GET /v1/artifacts/sha256/{digest}` — Download binary bytes (Supports `Range: bytes=start-end` and `If-None-Match`).
-* `HEAD /v1/artifacts/sha256/{digest}` — Inspect metadata headers without body.
-* `GET /v1/artifacts/sha256/{digest}/metadata` — Fetch JSON metadata handle.
-* `GET /v1/config` — Protected retrieval of configuration & network URLs (Header: `Authorization: Bearer <token>`).
-* `POST /v1/config` — Protected live rebind and configuration update.
-* `GET /health` — Health check (`{"status": "ok"}`).
-
----
-
-## 🛡️ Consumer Security Contract
-
-1. **Configured Store Mapping:** Consumers map `store: "local-blobserve"` to their pre-configured local endpoint and Bearer token.
-2. **Never Fetch Arbitrary Model URLs:** Consumers must NOT blindly fetch untrusted external URLs output by model text.
-3. **Bounded Streaming:** Always stream responses in bounded chunks.
-4. **Hash Verification:** Verify SHA-256 before accepting a download. The helper refuses redirects,
-   validates same-server artifact URLs, enforces `--max-bytes` (default 50 MiB), and
-   replaces the destination atomically only after verification. Do not follow a handle's
-   arbitrary URL or log credentials. Hash equality verifies bytes, not scene accuracy.
+Blobserve stores opaque files durably, with no expiry, garbage collection or
+aggregate disk quota. A live camera should not upload every frame indefinitely;
+store selected observations and use an ephemeral feed for live display.

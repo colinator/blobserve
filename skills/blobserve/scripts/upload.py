@@ -13,7 +13,7 @@ import os
 import sys
 import urllib.request
 import urllib.error
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -44,7 +44,7 @@ def upload_file(
 
     headers = {
         "Content-Type": mime_type,
-        "X-Artifact-Filename": filename,
+        "X-Artifact-Filename-Encoded": quote(filename, safe=""),
         "Content-Length": str(file_size),
     }
 
@@ -62,7 +62,9 @@ def upload_file(
 
         try:
             with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as resp:
-                response_bytes = resp.read()
+                response_bytes = resp.read(65537)
+                if len(response_bytes) > 65536:
+                    raise ValueError("Oversized Blobserve response")
                 return json.loads(response_bytes.decode("utf-8"))
         except urllib.error.HTTPError as e:
             err_msg = "Check endpoint and credentials"

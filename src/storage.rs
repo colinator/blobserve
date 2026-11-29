@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::models::ArtifactReference;
 
 pub enum StorageError {
+    Unavailable(&'static str),
     InvalidConfig(&'static str),
     PayloadTooLarge,
     NotFound,
@@ -34,15 +35,27 @@ impl From<serde_json::Error> for StorageError {
 pub struct StorageEngine {
     config: Arc<Config>,
     commit_lock: tokio::sync::Mutex<()>,
+    _directory_lock: std::fs::File,
 }
 
 impl StorageEngine {
-    pub fn new(config: Arc<Config>) -> Self {
+    pub fn new(config: Arc<Config>) -> Result<Self, std::io::Error> {
+        config.ensure_directories()?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(config.data_dir().join(".blobserve.lock"))?;
+        lock.try_lock().map_err(|error| std::io::Error::other(
+            format!("Cannot exclusively lock storage directory (another Blobserve may be running): {error}")))?;
+        // Cleanup is safe only while this process owns the directory lock.
         config.cleanup_tmp_dir();
-        Self {
+        Ok(Self {
             config,
             commit_lock: tokio::sync::Mutex::new(()),
-        }
+            _directory_lock: lock,
+        })
     }
 
     pub fn is_valid_digest(digest: &str) -> bool {

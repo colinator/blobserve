@@ -35,6 +35,7 @@ pub mod macos_tray {
         quit_id: muda::MenuId,
         last_count: usize,
         last_port: u16,
+        last_host: String,
     }
 
     impl TrayApp {
@@ -52,6 +53,7 @@ pub mod macos_tray {
         ) -> Self {
             let initial_count = config.count_artifacts();
             let initial_port = config.port();
+            let initial_host = config.host();
             Self {
                 config,
                 shutdown_tx: Some(shutdown_tx),
@@ -67,6 +69,7 @@ pub mod macos_tray {
                 quit_id,
                 last_count: initial_count,
                 last_port: initial_port,
+                last_host: initial_host,
             }
         }
     }
@@ -77,7 +80,7 @@ pub mod macos_tray {
                 let menu = Menu::new();
 
                 let status_item = MenuItem::new(
-                    format!("🟢 Blobserve (0.0.0.0:{})", self.last_port),
+                    format!("🟢 Blobserve ({}:{})", self.config.host(), self.last_port),
                     false,
                     None,
                 );
@@ -121,7 +124,7 @@ pub mod macos_tray {
                 );
                 let change_folder_item = MenuItem::with_id(
                     self.change_folder_id.clone(),
-                    "📂 Change Save Folder...",
+                    "📂 Change Save Folder (Restart Required)...",
                     true,
                     None,
                 );
@@ -161,17 +164,8 @@ pub mod macos_tray {
         fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
             if let UserEvent::Menu(menu_event) = event {
                 let local_url = self.config.public_base_url();
-                let lan_url = self.config.lan_base_url();
-                let agent_prompt_template = format!(
-                        "Blobserve Out-of-Band Binary Artifact Protocol:\n\
-                        Server URL: {} (or {})\n\n\
-                        1. Producer tools: Stream raw binary bytes via POST {}/v1/artifacts.\n\
-                        2. LLM text context: Receives only lightweight JSON handles:\n\
-                           {{\"artifact_id\": \"sha256:<hash>\", \"url\": \"{}/v1/artifacts/sha256/<hash>\", \"mime_type\": \"...\", \"size\": 123456}}\n\
-                        3. Consumer tools: Retrieve raw bytes via GET {}/v1/artifacts/sha256/<hash>.\n\n\
-                        Rule: Binary data / base64 strings must NEVER be placed in text prompts or tool calls.",
-                        lan_url, local_url, lan_url, lan_url, lan_url
-                    );
+
+                let agent_prompt_template = format!("Configured Blobserve endpoint: {}\nSet BLOBSERVE_URL to this address on this host. Inject BLOBSERVE_TOKEN locally; never paste it into a prompt.\n\n{}", local_url, include_str!("../skills/blobserve/SKILL.md"));
 
                 if menu_event.id == self.guide_id {
                     let _ = open::that(&local_url);
@@ -185,8 +179,8 @@ pub mod macos_tray {
                     }
                 } else if menu_event.id == self.copy_url_id {
                     if let Ok(mut clipboard) = Clipboard::new() {
-                        let _ = clipboard.set_text(lan_url.clone());
-                        tracing::info!("Copied server URL ({}) to clipboard", lan_url);
+                        let _ = clipboard.set_text(local_url.clone());
+                        tracing::info!("Copied server URL ({}) to clipboard", local_url);
                     }
                 } else if menu_event.id == self.show_folder_id {
                     let current_dir = self.config.named_dir();
@@ -197,24 +191,11 @@ pub mod macos_tray {
                         tracing::info!("Opened save folder {:?}", abs_dir);
                     }
                 } else if menu_event.id == self.change_folder_id {
-                    let current_dir = self.config.data_dir();
-                    if let Some(new_path) = rfd::FileDialog::new()
-                        .set_title("Select New Blobserve Storage Folder")
-                        .set_directory(&current_dir)
-                        .pick_folder()
-                    {
-                        if let Err(e) = self.config.set_data_dir(new_path.clone()) {
-                            tracing::error!("Failed to set new storage folder: {}", e);
-                        } else {
-                            tracing::info!("Changed Blobserve storage folder to {:?}", new_path);
-                            let new_count = self.config.count_artifacts();
-                            let label = if new_count == 1 { "file" } else { "files" };
-                            if let Some(ref item) = self.count_item {
-                                item.set_text(format!("📦 {} {} stored", new_count, label));
-                            }
-                            self.last_count = new_count;
-                        }
-                    }
+                    rfd::MessageDialog::new()
+                        .set_title("Storage changes require a restart")
+                        .set_description("Quit Blobserve, set BLOBSERVE_DATA_DIR to the desired directory, then restart. Existing artifacts are not moved automatically.")
+                        .set_buttons(rfd::MessageButtons::Ok)
+                        .show();
                 } else if menu_event.id == self.quit_id {
                     tracing::info!("Quit requested via menu bar icon.");
                     if let Some(tx) = self.shutdown_tx.take() {
@@ -244,11 +225,17 @@ pub mod macos_tray {
             }
 
             let current_port = self.config.port();
-            if current_port != self.last_port {
+            let current_host = self.config.host();
+            if current_port != self.last_port || current_host != self.last_host {
                 if let Some(ref item) = self.status_item {
-                    item.set_text(format!("🟢 Blobserve (0.0.0.0:{})", current_port));
+                    item.set_text(format!(
+                        "🟢 Blobserve ({}:{})",
+                        self.config.host(),
+                        current_port
+                    ));
                 }
                 self.last_port = current_port;
+                self.last_host = current_host;
             }
         }
     }
