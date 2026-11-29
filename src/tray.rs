@@ -165,7 +165,7 @@ pub mod macos_tray {
             if let UserEvent::Menu(menu_event) = event {
                 let local_url = self.config.public_base_url();
 
-                let agent_prompt_template = format!("Configured Blobserve endpoint: {}\nSet BLOBSERVE_URL to this address on this host. Inject BLOBSERVE_TOKEN locally; never paste it into a prompt.\n\n{}", local_url, include_str!("../skills/blobserve/SKILL.md"));
+                let agent_prompt_template = format!("Configured Blobserve endpoint: {}\nSet BLOBSERVE_URL to this address on this host. Inject BLOBSERVE_TOKEN locally; never paste it into a prompt.\n\n{}", local_url, crate::cli::SKILL);
 
                 if menu_event.id == self.guide_id {
                     let _ = open::that(&local_url);

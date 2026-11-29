@@ -32,3 +32,16 @@ metadata/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Python distribution builds
+/dist/
+/rebuilt/
+
+# Local Python environments and dependency cache
+.venv/
+venv/
+.uv-cache/
+
+# Runtime ownership locks (also when custom directories are used)
+.blobserve.lock
+.blobserve-config.lock

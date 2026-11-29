@@ -22,6 +22,12 @@ access. All `/v1/` endpoints require `Authorization: Bearer <token>`. The token
 grants access to all artifacts and configuration. Use a trusted single-owner
 machine/network and encrypted transport across untrusted networks.
 
+Installed binaries include this guide and both helpers. `blobserve skill show` prints
+this guide; `blobserve skill export DIRECTORY` writes a standalone skill folder to a
+new directory. Choose the directory supported by your agent host. Existing directories
+are never overwritten; export elsewhere and review changes when updating a skill.
+These commands do not initialize server configuration or open a listener.
+
 When running from a source checkout, build with `cargo build --release --locked`
 (Rust 1.91+) and start `target/release/blobserve --headless`. If only this skill
 folder is installed, it does not include the server: use an existing configured

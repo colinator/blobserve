@@ -6,7 +6,9 @@ rust-version = "1.91"
 description = "Lightweight out-of-band binary artifact storage server for AI agent tools"
 license = "MIT"
 readme = "README.md"
-exclude = ["walkthrough.md", "implementation_plan.md", "target/", "tmp/", "baseline.json", "**/__pycache__/**", "**/*.pyc"]
+include = ["Cargo.toml", "Cargo.lock", "pyproject.toml", "README.md", "LICENSE",
+    "src/*.rs", "skills/blobserve/SKILL.md", "skills/blobserve/scripts/*.py",
+    "tests/*.rs", "tests/*.py", "scripts/*.py", "docs/*.md"]
 
 [dependencies]
 axum = "0.7"

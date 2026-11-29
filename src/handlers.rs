@@ -50,7 +50,7 @@ fn resolve_base_url(headers: &HeaderMap, state: &AppState) -> String {
 pub async fn agent_guide_handler() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-        include_str!("../skills/blobserve/SKILL.md"),
+        crate::cli::SKILL,
     )
 }
 

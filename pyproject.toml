@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "blobserve"
+dynamic = ["version"]
+description = "Authenticated binary artifact storage for agent tools"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Rust",
+  "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
+
+[tool.maturin]
+bindings = "bin"
+strip = true

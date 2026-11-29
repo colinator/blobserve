@@ -107,7 +107,40 @@ python3 skills/blobserve/scripts/download.py sha256:7b5d...e3f1 output.png
 
 ---
 
-## 🚀 Quickstart
+## Installation
+
+PyPI distribution is prepared but has not yet been published by this project. After
+release, install the executable in an isolated tool environment:
+
+```sh
+uv tool install blobserve
+blobserve --version
+blobserve --headless
+```
+
+Alternatively use `python -m pip install blobserve` in a virtual environment. The
+planned wheels cover macOS 11+ ARM64/Intel and glibc 2.28+ Linux ARM64/x86-64. Wheels
+contain the compiled Rust executable: Rust is required only for source builds. Windows
+and musl Linux wheels are not included in the initial release matrix.
+
+The skill and both standard-library Python helpers are embedded in every executable:
+
+```sh
+blobserve skill show
+blobserve skill export /path/to/new/blobserve-skill
+```
+
+Export creates a new directory and refuses to overwrite an existing one. You can copy
+that directory into your agent host's skill location or give the guide explicitly to
+an agent. Python 3.9+ runs the helpers. Blobserve does not modify agent configuration
+or install a background service automatically.
+
+For an unpublished build, install an exact local wheel with
+`python -m pip install --no-index /absolute/path/to/blobserve-VERSION-PLATFORM.whl`.
+See [release instructions](docs/releasing.md) for local builds, validation, TestPyPI
+and production account setup.
+
+## 🚀 Source quickstart
 
 ### 1. Build and Run
 

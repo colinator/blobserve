@@ -1,0 +1,130 @@
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      destination:
+        description: Build artifacts only, or explicitly publish after tests pass
+        type: choice
+        default: build
+        options: [build, testpypi, pypi]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  wheels:
+    name: Wheel / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            manylinux: auto
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            manylinux: auto
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            manylinux: '2_28'
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: '2_28'
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@1.91.1
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: python -m unittest discover -s tests -p 'test_*.py'
+      - uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        with:
+          command: build
+          maturin-version: v1.16.0
+          rust-toolchain: '1.91.1'
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+      - name: Install and exercise the wheel without Rust on PATH
+        run: python scripts/check_wheel.py dist/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@1.91.1
+      - run: python -m pip install 'maturin==1.16.0' 'twine>=6,<8'
+      - run: maturin sdist --out dist
+      - run: python -m twine check --strict dist/*
+      - name: Rebuild and test the source distribution
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps --wheel-dir rebuilt dist/*.tar.gz
+          python scripts/check_wheel.py rebuilt/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+  validate:
+    needs: [wheels, source]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: python -m pip install 'twine>=6,<8'
+      - run: python -m twine check --strict dist/*
+      - name: Check complete platform set and version/tag consistency
+        env:
+          RELEASE_DESTINATION: ${{ inputs.destination }}
+        run: python scripts/check_release.py dist
+  publish-testpypi:
+    if: inputs.destination == 'testpypi'
+    needs: validate
+    runs-on: ubuntu-24.04
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+  publish-pypi:
+    if: inputs.destination == 'pypi'
+    needs: validate
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
